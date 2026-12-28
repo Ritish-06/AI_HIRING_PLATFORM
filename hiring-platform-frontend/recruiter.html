@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recruiter - AI Hiring Platform</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="inner">
+      <a class="brand" href="/">AI Hiring Platform</a>
+      <nav><a href="/recruiter.html">Recruiter</a><a href="/candidate.html">Candidate</a></nav>
+    </div>
+  </header>
+
+  <main>
+    <h1>Recruiter dashboard</h1>
+    <div id="page-error" class="error" role="alert" hidden></div>
+
+    <section class="panel">
+      <h2>Jobs</h2>
+      <ul id="job-list" class="item-list"></ul>
+      <p id="no-jobs" class="muted" hidden>No jobs yet. Create the first one below.</p>
+      <div class="actions">
+        <button id="new-job-btn" type="button">New job</button>
+      </div>
+    </section>
+
+    <section id="job-form-panel" class="panel" hidden>
+      <h2 id="form-title">New job</h2>
+      <form id="job-form">
+        <label for="f-title">Title</label>
+        <input id="f-title" type="text" required maxlength="120">
+        <label for="f-company">Company</label>
+        <input id="f-company" type="text" required maxlength="120">
+        <label for="f-description">Description</label>
+        <textarea id="f-description" required></textarea>
+        <label for="f-skills">Skills (comma separated)</label>
+        <input id="f-skills" type="text" required placeholder="Python, SQL, APIs">
+        <label for="f-num">Number of questions (3 to 10)</label>
+        <input id="f-num" type="number" min="3" max="10" value="6" required>
+        <div id="form-error" class="error" role="alert" hidden></div>
+        <div class="actions">
+          <button id="save-btn" type="submit">Save job</button>
+          <button id="cancel-btn" class="secondary" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="interviews-panel" class="panel" hidden>
+      <h2 id="interviews-title">Interviews</h2>
+      <div id="interviews-body"></div>
+    </section>
+
+    <section id="detail-panel" class="panel" hidden>
+      <h2 id="detail-title">Interview</h2>
+      <div id="detail-body"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Ask across interviews</h2>
+      <p class="muted small">Answers come only from the saved interviews. Example: Who understands SQL indexes?</p>
+      <form id="search-form">
+        <label for="s-question">Your question</label>
+        <input id="s-question" type="text" required maxlength="500">
+        <label for="s-job">Limit to a job (optional)</label>
+        <select id="s-job"><option value="">All jobs</option></select>
+        <div class="actions">
+          <button id="search-btn" type="submit">Ask</button>
+        </div>
+      </form>
+      <div id="search-error" class="error" role="alert" hidden></div>
+      <div id="search-result"></div>
+    </section>
+  </main>
+
+  <script>
+    var jobs = [];
+    var selectedJobId = null;
+    var editingJobId = null;
+
+    function el(id) { return document.getElementById(id); }
+
+    function esc(value) {
+      var div = document.createElement("div");
+      div.textContent = value === null || value === undefined ? "" : String(value);
+      return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function showError(id, message) {
+      var box = el(id);
+      box.textContent = message;
+      box.hidden = !message;
+    }
+
+    // Errors come as {"message": "text"}, {"detail": "text"} or, for validation errors, {"detail": [ ... ]}
+    function errorText(data, status) {
+      var detail = data ? data.detail : null;
+      if (data && typeof data.message === "string" && data.message) return data.message;
+      if (typeof detail === "string" && detail) return detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        return detail.map(function (d) {
+          var field = d.loc && d.loc.length > 1 ? d.loc[d.loc.length - 1] + ": " : "";
+          return field + (d.msg || JSON.stringify(d));
+        }).join("; ");
+      }
+      return "Request failed (" + status + ")";
+    }
+
+    async function api(path, method, body) {
+      var options = { method: method || "GET", headers: {} };
+      if (body !== undefined) {
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(body);
+      }
+      var response = await fetch(path, options);
+      var data = null;
+      try { data = await response.json(); } catch (e) { data = null; }
+      if (!response.ok) {
+        var error = new Error(errorText(data, response.status));
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    }
+
+    function formatDate(text) {
+      if (!text) return "";
+      var d = new Date(text);
+      return isNaN(d) ? text : d.toLocaleString();
+    }
+
+    function formatScore(score) {
+      return score === null || score === undefined ? "-" : Number(score).toFixed(1);
+    }
+
+    function recommendationLabel(value) {
+      var labels = { hire: "Hire", maybe: "Maybe", no_hire: "No hire" };
+      return labels[value] || "";
+    }
+
+    function badge(value) {
+      if (!value) return "";
+      return '<span class="badge ' + esc(value) + '">' + esc(recommendationLabel(value)) + "</span>";
+    }
+
+    function statusBadge(status) {
+      var text = status === "completed" ? "Completed" : "In progress";
+      return '<span class="badge ' + esc(status) + '">' + text + "</span>";
+    }
+
+    // ---------- Jobs ----------
+
+    async function loadJobs() {
+      try {
+        jobs = await api("/jobs");
+        showError("page-error", "");
+      } catch (e) {
+        showError("page-error", "Could not load jobs: " + e.message);
+        return;
+      }
+      renderJobs();
+      renderJobFilter();
+    }
+
+    function renderJobs() {
+      el("no-jobs").hidden = jobs.length > 0;
+      el("job-list").innerHTML = jobs.map(jobItemHtml).join("");
+    }
+
+    function jobItemHtml(job) {
+      var skills = (job.skills || []).map(function (s) { return '<span class="tag">' + esc(s) + "</span>"; }).join("");
+      var selected = job.id === selectedJobId ? ' class="selected"' : "";
+      return "<li" + selected + ">" +
+        '<div class="title">' + esc(job.title) + " <span class=\"muted\">at " + esc(job.company) + "</span></div>" +
+        '<div class="small muted">' + esc(job.interview_count) + " interview(s), " + esc(job.num_questions) + " questions</div>" +
+        "<div>" + skills + "</div>" +
+        '<div class="actions">' +
+        '<button class="small" type="button" data-action="view" data-id="' + esc(job.id) + '">View interviews</button>' +
+        '<button class="small secondary" type="button" data-action="edit" data-id="' + esc(job.id) + '">Edit</button>' +
+        '<button class="small danger" type="button" data-action="delete" data-id="' + esc(job.id) + '">Delete</button>' +
+        "</div></li>";
+    }
+
+    function renderJobFilter() {
+      var select = el("s-job");
+      var current = select.value;
+      select.innerHTML = '<option value="">All jobs</option>' + jobs.map(function (job) {
+        return '<option value="' + esc(job.id) + '">' + esc(job.title) + " - " + esc(job.company) + "</option>";
+      }).join("");
+      select.value = current;
+    }
+
+    function findJob(id) {
+      return jobs.find(function (job) { return job.id === Number(id); });
+    }
+
+    function openJobForm(job) {
+      editingJobId = job ? job.id : null;
+      el("form-title").textContent = job ? "Edit job" : "New job";
+      el("f-title").value = job ? job.title : "";
+      el("f-company").value = job ? job.company : "";
+      el("f-description").value = job ? job.description : "";
+      el("f-skills").value = job ? (job.skills || []).join(", ") : "";
+      el("f-num").value = job ? job.num_questions : 6;
+      showError("form-error", "");
+      el("job-form-panel").hidden = false;
+      el("job-form-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      el("f-title").focus();
+    }
+
+    function closeJobForm() {
+      el("job-form-panel").hidden = true;
+      editingJobId = null;
+    }
+
+    function readJobForm() {
+      var skills = el("f-skills").value.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+      return {
+        title: el("f-title").value.trim(),
+        company: el("f-company").value.trim(),
+        description: el("f-description").value.trim(),
+        skills: skills,
+        num_questions: Number(el("f-num").value)
+      };
+    }
+
+    async function saveJob(event) {
+      event.preventDefault();
+      var body = readJobForm();
+      if (body.skills.length === 0) {
+        showError("form-error", "Please enter at least one skill.");
+        return;
+      }
+      el("save-btn").disabled = true;
+      try {
+        if (editingJobId) {
+          await api("/jobs/" + editingJobId, "PUT", body);
+        } else {
+          await api("/jobs", "POST", body);
+        }
+        closeJobForm();
+        await loadJobs();
+        if (selectedJobId) loadInterviews(selectedJobId);
+      } catch (e) {
+        showError("form-error", e.message);
+      }
+      el("save-btn").disabled = false;
+    }
+
+    async function deleteJob(id) {
+      var job = findJob(id);
+      if (!job || !confirm('Delete "' + job.title + '" and all of its interviews?')) return;
+      try {
+        await api("/jobs/" + id, "DELETE");
+        if (selectedJobId === job.id) {
+          selectedJobId = null;
+          el("interviews-panel").hidden = true;
+          el("detail-panel").hidden = true;
+        }
+        await loadJobs();
+      } catch (e) {
+        showError("page-error", "Could not delete job: " + e.message);
+      }
+    }
+
+    function onJobListClick(event) {
+      var button = event.target.closest("button[data-action]");
+      if (!button) return;
+      var id = Number(button.dataset.id);
+      if (button.dataset.action === "view") loadInterviews(id);
+      if (button.dataset.action === "edit") openJobForm(findJob(id));
+      if (button.dataset.action === "delete") deleteJob(id);
+    }
+
+    // ---------- Interviews ----------
+
+    async function loadInterviews(jobId) {
+      selectedJobId = jobId;
+      renderJobs();
+      var job = findJob(jobId);
+      el("interviews-title").textContent = "Interviews for " + (job ? job.title : "job");
+      el("detail-panel").hidden = true;
+      el("interviews-panel").hidden = false;
+      el("interviews-body").innerHTML = '<p class="muted">Loading...</p>';
+      try {
+        var rows = await api("/jobs/" + jobId + "/interviews");
+        el("interviews-body").innerHTML = interviewsTableHtml(rows);
+      } catch (e) {
+        el("interviews-body").innerHTML = '<div class="error">' + esc(e.message) + "</div>";
+      }
+    }
+
+    function interviewsTableHtml(rows) {
+      if (rows.length === 0) return '<p class="muted">No interviews yet for this job.</p>';
+      var body = rows.map(function (row, index) {
+        return "<tr>" +
+          "<td>" + (index + 1) + "</td>" +
+          "<td>" + esc(row.candidate_name) + "</td>" +
+          "<td>" + statusBadge(row.status) + "</td>" +
+          "<td>" + esc(formatScore(row.overall_score)) + "</td>" +
+          "<td>" + badge(row.recommendation) + "</td>" +
+          '<td><button class="small" type="button" data-id="' + esc(row.id) + '">Open</button></td>' +
+          "</tr>";
+      }).join("");
+      return '<div class="table-wrap"><table><thead><tr><th>Rank</th><th>Candidate</th><th>Status</th><th>Score</th><th>Recommendation</th><th></th></tr></thead><tbody>' +
+        body + "</tbody></table></div>";
+    }
+
+    function onInterviewsClick(event) {
+      var button = event.target.closest("button[data-id]");
+      if (button) loadDetail(Number(button.dataset.id));
+    }
+
+    async function loadDetail(id) {
+      var panel = el("detail-panel");
+      panel.hidden = false;
+      el("detail-body").innerHTML = '<p class="muted">Loading...</p>';
+      panel.scrollIntoView({ behavior: "smooth", block: "start" });
+      try {
+        var interview = await api("/interviews/" + id);
+        el("detail-title").textContent = interview.candidate_name + " - " + interview.job.title;
+        el("detail-body").innerHTML = detailHtml(interview);
+      } catch (e) {
+        el("detail-body").innerHTML = '<div class="error">' + esc(e.message) + "</div>";
+      }
+    }
+
+    function detailHtml(interview) {
+      var html = '<p class="muted small">Status: ' + esc(interview.status) + ". Started " + esc(formatDate(interview.created_at)) + "</p>";
+      if (interview.scorecard) {
+        html += "<h3>Scorecard</h3>" + scorecardHtml(interview.scorecard);
+      } else if (interview.status === "completed") {
+        html += '<p class="notice">No scorecard has been saved for this interview.</p>';
+      } else {
+        html += '<p class="notice">This interview is not finished, so there is no scorecard yet.</p>';
+      }
+      return html + "<h3>Transcript</h3>" + transcriptHtml(interview.turns || []);
+    }
+
+    function listHtml(items) {
+      if (!items || items.length === 0) return '<p class="muted">None.</p>';
+      return '<ul class="plain">' + items.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>";
+    }
+
+    function scorecardHtml(card) {
+      var skills = (card.skills || []).map(function (s) {
+        var width = Math.max(0, Math.min(10, Number(s.score) || 0)) * 10;
+        return '<div class="skill-row"><div class="skill-head"><span>' + esc(s.skill) + "</span><span>" + esc(s.score) + "/10</span></div>" +
+          '<div class="bar"><span style="width:' + width + '%"></span></div>' +
+          '<div class="evidence">' + esc(s.evidence) + "</div></div>";
+      }).join("");
+      return '<div class="overall"><span class="big">' + esc(formatScore(card.overall)) + '</span><span class="muted">overall out of 10</span>' +
+        badge(card.recommendation) + "</div>" +
+        "<p>" + esc(card.summary) + "</p>" +
+        "<h3>Skills</h3>" + skills +
+        "<h3>Strengths</h3>" + listHtml(card.strengths) +
+        "<h3>Gaps</h3>" + listHtml(card.gaps);
+    }
+
+    function transcriptHtml(turns) {
+      return turns.map(function (turn) {
+        var answer = turn.answer ? esc(turn.answer) : '<span class="muted">(not answered)</span>';
+        var meta = "";
+        if (turn.score !== null && turn.score !== undefined) {
+          meta = '<div class="meta">Score ' + esc(turn.score) + "/10." + (turn.note ? " " + esc(turn.note) : "") + "</div>";
+        }
+        return '<div class="turn"><div class="q">Q' + esc(turn.number) + " (" + esc(turn.skill) + "): " + esc(turn.question) + "</div>" +
+          '<div class="a">' + answer + "</div>" + meta + "</div>";
+      }).join("");
+    }
+
+    // ---------- Search ----------
+
+    async function askQuestion(event) {
+      event.preventDefault();
+      var body = { question: el("s-question").value.trim() };
+      if (el("s-job").value) body.job_id = Number(el("s-job").value);
+      showError("search-error", "");
+      el("search-result").innerHTML = "";
+      el("search-btn").disabled = true;
+      el("search-btn").textContent = "Searching...";
+      try {
+        var result = await api("/search", "POST", body);
+        el("search-result").innerHTML = searchResultHtml(result);
+      } catch (e) {
+        if (e.status === 404 || e.status === 405) {
+          el("search-result").innerHTML = '<p class="notice">Search is not available yet. It will be added later.</p>';
+        } else {
+          showError("search-error", e.message);
+        }
+      }
+      el("search-btn").disabled = false;
+      el("search-btn").textContent = "Ask";
+    }
+
+    function searchResultHtml(result) {
+      var sources = result.sources || [];
+      var html = '<div class="answer-box">' + esc(result.answer) + "</div>";
+      if (sources.length === 0) return html;
+      html += "<details><summary>Sources (" + sources.length + ")</summary>";
+      html += sources.map(function (s) {
+        return '<div class="source"><strong>' + esc(s.candidate_name) + "</strong> - " + esc(s.job_title) + "\n" + esc(s.text) + "</div>";
+      }).join("");
+      return html + "</details>";
+    }
+
+    // ---------- Start ----------
+
+    el("new-job-btn").addEventListener("click", function () { openJobForm(null); });
+    el("cancel-btn").addEventListener("click", closeJobForm);
+    el("job-form").addEventListener("submit", saveJob);
+    el("job-list").addEventListener("click", onJobListClick);
+    el("interviews-body").addEventListener("click", onInterviewsClick);
+    el("search-form").addEventListener("submit", askQuestion);
+    loadJobs();
+  </script>
+</body>
+</html>

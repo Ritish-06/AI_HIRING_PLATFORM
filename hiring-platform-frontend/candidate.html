@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Candidate - AI Hiring Platform</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="inner">
+      <a class="brand" href="/">AI Hiring Platform</a>
+      <nav><a href="/recruiter.html">Recruiter</a><a href="/candidate.html">Candidate</a></nav>
+    </div>
+  </header>
+
+  <main>
+    <section id="setup-panel" class="panel">
+      <h1>Take an interview</h1>
+      <p class="muted">Enter your name, then choose the job you are applying for. Questions adapt to your answers.</p>
+      <label for="c-name">Your name</label>
+      <input id="c-name" type="text" maxlength="80" autocomplete="name">
+      <div id="setup-error" class="error" role="alert" hidden></div>
+      <h2 style="margin-top:20px">Open jobs</h2>
+      <ul id="job-list" class="item-list"></ul>
+      <p id="no-jobs" class="muted" hidden>There are no open jobs right now.</p>
+    </section>
+
+    <section id="interview-panel" class="panel" hidden>
+      <h2 id="interview-title">Interview</h2>
+      <div id="progress" class="progress"></div>
+      <div id="chat" class="chat" aria-live="polite"></div>
+      <form id="answer-form">
+        <label for="answer">Your answer</label>
+        <textarea id="answer" maxlength="2000" required></textarea>
+        <div class="small muted"><span id="char-count">0</span> / 2000 characters</div>
+        <div id="answer-error" class="error" role="alert" hidden></div>
+        <div class="actions">
+          <button id="send-btn" type="submit">Send answer</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="result-panel" class="panel" hidden>
+      <h2 id="result-title">Your scorecard</h2>
+      <div id="result-body"></div>
+    </section>
+  </main>
+
+  <script>
+    var jobs = [];
+    var interviewId = null;
+    var currentJob = null;
+
+    function el(id) { return document.getElementById(id); }
+
+    function esc(value) {
+      var div = document.createElement("div");
+      div.textContent = value === null || value === undefined ? "" : String(value);
+      return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function showError(id, message) {
+      var box = el(id);
+      box.textContent = message;
+      box.hidden = !message;
+    }
+
+    // Errors come as {"message": "text"}, {"detail": "text"} or, for validation errors, {"detail": [ ... ]}
+    function errorText(data, status) {
+      var detail = data ? data.detail : null;
+      if (data && typeof data.message === "string" && data.message) return data.message;
+      if (typeof detail === "string" && detail) return detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        return detail.map(function (d) {
+          var field = d.loc && d.loc.length > 1 ? d.loc[d.loc.length - 1] + ": " : "";
+          return field + (d.msg || JSON.stringify(d));
+        }).join("; ");
+      }
+      return "Request failed (" + status + ")";
+    }
+
+    async function api(path, method, body) {
+      var options = { method: method || "GET", headers: {} };
+      if (body !== undefined) {
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(body);
+      }
+      var response = await fetch(path, options);
+      var data = null;
+      try { data = await response.json(); } catch (e) { data = null; }
+      if (!response.ok) {
+        throw new Error(errorText(data, response.status));
+      }
+      return data;
+    }
+
+    // ---------- Choose a job ----------
+
+    async function loadJobs() {
+      try {
+        jobs = await api("/jobs");
+      } catch (e) {
+        showError("setup-error", "Could not load jobs: " + e.message);
+        return;
+      }
+      el("no-jobs").hidden = jobs.length > 0;
+      el("job-list").innerHTML = jobs.map(jobItemHtml).join("");
+    }
+
+    function jobItemHtml(job) {
+      var skills = (job.skills || []).map(function (s) { return '<span class="tag">' + esc(s) + "</span>"; }).join("");
+      return "<li>" +
+        '<div class="title">' + esc(job.title) + ' <span class="muted">at ' + esc(job.company) + "</span></div>" +
+        '<div class="small">' + esc(job.description) + "</div>" +
+        "<div>" + skills + "</div>" +
+        '<div class="small muted">' + esc(job.num_questions) + " questions</div>" +
+        '<div class="actions"><button type="button" data-id="' + esc(job.id) + '">Start interview</button></div></li>';
+    }
+
+    function onJobListClick(event) {
+      var button = event.target.closest("button[data-id]");
+      if (button) startInterview(Number(button.dataset.id), button);
+    }
+
+    async function startInterview(jobId, button) {
+      var name = el("c-name").value.trim();
+      showError("setup-error", "");
+      if (!name) {
+        showError("setup-error", "Please enter your name first.");
+        el("c-name").focus();
+        return;
+      }
+      button.disabled = true;
+      try {
+        var first = await api("/interviews", "POST", { job_id: jobId, candidate_name: name });
+        interviewId = first.interview_id;
+        currentJob = jobs.find(function (job) { return job.id === jobId; });
+        showInterview(first);
+      } catch (e) {
+        showError("setup-error", e.message);
+      }
+      button.disabled = false;
+    }
+
+    // ---------- Interview chat ----------
+
+    function showInterview(first) {
+      el("setup-panel").hidden = true;
+      el("interview-panel").hidden = false;
+      el("interview-title").textContent = currentJob ? currentJob.title + " interview" : "Interview";
+      el("chat").innerHTML = "";
+      showQuestion(first);
+    }
+
+    function addBubble(kind, text) {
+      var who = kind === "ai" ? "Interviewer" : "You";
+      el("chat").insertAdjacentHTML("beforeend",
+        '<div class="bubble ' + kind + '"><span class="who">' + who + "</span>" + esc(text) + "</div>");
+      el("chat").lastElementChild.scrollIntoView({ block: "nearest" });
+    }
+
+    function showQuestion(step) {
+      el("progress").textContent = "Question " + step.number + " of " + step.total + " (" + step.skill + ")";
+      addBubble("ai", step.question);
+      setWaiting(false);
+      el("answer").focus();
+    }
+
+    function setWaiting(waiting) {
+      el("answer").disabled = waiting;
+      el("send-btn").disabled = waiting;
+      el("send-btn").textContent = waiting ? "Thinking..." : "Send answer";
+    }
+
+    async function sendAnswer(event) {
+      event.preventDefault();
+      var text = el("answer").value.trim();
+      if (!text) return;
+      showError("answer-error", "");
+      setWaiting(true);
+      try {
+        var step = await api("/interviews/" + interviewId + "/answer", "POST", { answer: text });
+        addBubble("me", text);
+        el("answer").value = "";
+        updateCount();
+        if (step.done) {
+          finishInterview(step.scorecard);
+        } else {
+          showQuestion(step);
+        }
+      } catch (e) {
+        showError("answer-error", e.message);
+        setWaiting(false);
+      }
+    }
+
+    function updateCount() {
+      el("char-count").textContent = el("answer").value.length;
+    }
+
+    // ---------- Result ----------
+
+    async function finishInterview(scorecard) {
+      el("answer-form").hidden = true;
+      el("progress").textContent = "Interview complete";
+      el("result-panel").hidden = false;
+      var html = "";
+      if (scorecard) {
+        el("result-title").textContent = "Your scorecard";
+        html = scorecardHtml(scorecard);
+      } else {
+        el("result-title").textContent = "Interview complete";
+        html = "<p>Your interview is complete. Thank you.</p>";
+      }
+      try {
+        var interview = await api("/interviews/" + interviewId);
+        html += "<h3>Full transcript</h3>" + transcriptHtml(interview.turns || []);
+      } catch (e) {
+        html += '<div class="error">Could not load the transcript: ' + esc(e.message) + "</div>";
+      }
+      el("result-body").innerHTML = html;
+      el("result-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function listHtml(items) {
+      if (!items || items.length === 0) return '<p class="muted">None.</p>';
+      return '<ul class="plain">' + items.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>";
+    }
+
+    function scorecardHtml(card) {
+      var skills = (card.skills || []).map(function (s) {
+        var width = Math.max(0, Math.min(10, Number(s.score) || 0)) * 10;
+        return '<div class="skill-row"><div class="skill-head"><span>' + esc(s.skill) + "</span><span>" + esc(s.score) + "/10</span></div>" +
+          '<div class="bar"><span style="width:' + width + '%"></span></div>' +
+          '<div class="evidence">' + esc(s.evidence) + "</div></div>";
+      }).join("");
+      var overall = Number(card.overall);
+      return '<div class="overall"><span class="big">' + esc(isNaN(overall) ? "-" : overall.toFixed(1)) + '</span><span class="muted">overall out of 10</span></div>' +
+        "<p>" + esc(card.summary) + "</p>" +
+        '<div class="notice"><strong>Feedback for you</strong><br>' + esc(card.feedback_for_candidate) + "</div>" +
+        "<h3>Skills</h3>" + skills +
+        "<h3>Strengths</h3>" + listHtml(card.strengths) +
+        "<h3>Areas to improve</h3>" + listHtml(card.gaps);
+    }
+
+    function transcriptHtml(turns) {
+      return turns.map(function (turn) {
+        var answer = turn.answer ? esc(turn.answer) : '<span class="muted">(not answered)</span>';
+        return '<div class="turn"><div class="q">Q' + esc(turn.number) + " (" + esc(turn.skill) + "): " + esc(turn.question) + "</div>" +
+          '<div class="a">' + answer + "</div></div>";
+      }).join("");
+    }
+
+    // ---------- Start ----------
+
+    el("job-list").addEventListener("click", onJobListClick);
+    el("answer-form").addEventListener("submit", sendAnswer);
+    el("answer").addEventListener("input", updateCount);
+    loadJobs();
+  </script>
+</body>
+</html>
