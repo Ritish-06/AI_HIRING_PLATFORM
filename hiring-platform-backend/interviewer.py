@@ -1,8 +1,6 @@
-# This file decides which question to ask next.
-#
-# For now it is a simple placeholder: it hands out ready-made questions.
-# Later, the AI will take over. It will read the job and the candidate's earlier
-# answers, and write the next question itself. Only this file will need to change.
+"""Create role-specific interview questions with a local template fallback."""
+
+from llm_integration import generate_interview_question
 
 QUESTION_TEMPLATES = [
     "Tell me about your experience with {skill}.",
@@ -21,17 +19,35 @@ def make_question(job, number):
 
 
 def first_question(job):
-    return make_question(job, 1)
+    return generate_interview_question(job, []) or make_question(job, 1)
 
 
-def next_step(job, turns):
-    # turns is the list of all questions asked so far.
-    # The last one has just been answered by the candidate.
+def next_step(job, turns, is_final=False):
+    if is_final:
+        return {
+            "score": None,
+            "note": None,
+            "action": "finish",
+            "skill": turns[-1]["skill"],
+            "question": None,
+        }
+
+    generated = generate_interview_question(job, turns)
+    if generated:
+        return {
+            "score": None,
+            "note": None,
+            "action": "ask",
+            "skill": generated["skill"],
+            "question": generated["question"],
+        }
+
+    # Keep interviews available when no API key is configured or Gemini is down.
     question = make_question(job, len(turns) + 1)
     return {
-        "score": None,  # Later: the AI will score the answer from 0 to 10
-        "note": None,  # Later: the AI will explain the score in one sentence
-        "action": "ask",  # Later: the AI can also decide to "finish" early
+        "score": None,
+        "note": None,
+        "action": "ask",
         "skill": question["skill"],
         "question": question["question"],
     }

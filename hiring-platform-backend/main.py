@@ -120,7 +120,13 @@ def start_interview(body: InterviewStart, response: Response):
         response.status_code = status.HTTP_404_NOT_FOUND
         return {"message": "Job not found"}
 
+    connection.close()
     first = interviewer.first_question(job)
+    connection = get_connection()
+    if find_job(connection, body.job_id) is None:
+        connection.close()
+        response.status_code = status.HTTP_404_NOT_FOUND
+        return {"message": "Job not found"}
 
     pointer = connection.execute(
         "INSERT INTO interviews (job_id, candidate_name, status, created_at) VALUES (?, ?, 'in_progress', ?)",
@@ -180,14 +186,15 @@ def answer_question(interview_id: int, body: AnswerIn, response: Response):
     open_turn = turns[-1]  # the latest question, which has no answer yet
     open_turn["answer"] = body.answer
 
-    step = interviewer.next_step(job, turns)
+    is_final = len(turns) >= job["num_questions"]
+    step = interviewer.next_step(job, turns, is_final=is_final)
 
     connection.execute(
         "UPDATE turns SET answer = ?, score = ?, note = ? WHERE id = ?",
         (body.answer, step["score"], step["note"], open_turn["id"]),
     )
 
-    if step["action"] == "finish" or len(turns) >= job["num_questions"]:
+    if step["action"] == "finish":
         connection.execute(
             "UPDATE interviews SET status = 'completed', finished_at = ? WHERE id = ?",
             (now(), interview_id),

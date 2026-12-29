@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "AI Integrated Hiring Platform: the API part"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi[standard] (>=0.168.4,<0.169.0)"
+    "fastapi[standard] (>=0.168.4,<0.169.0)",
+    "openai (>=1.40,<3.0)",
+    "python-dotenv (>=1.0,<2.0)"
 ]
 
 [tool.poetry]
