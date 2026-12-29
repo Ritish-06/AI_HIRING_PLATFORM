@@ -1,0 +1,4 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/hiring-platform-backend/.venv/bin/python",
+  "python.terminal.activateEnvironment": true
+}
